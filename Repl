@@ -1,0 +1,103 @@
+python-telegram-bot
+yfinance
+ta
+apscheduler
+pandas
+numpyimport os
+import logging
+import yfinance as yf
+import pandas as pd
+import ta
+import numpy as np
+
+from telegram.ext import Updater, CommandHandler, CallbackContext
+from telegram import Update
+from apscheduler.schedulers.background import BackgroundScheduler
+
+logging.basicConfig(level=logging.INFO)
+
+TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+CHAT_ID = None
+scheduler = BackgroundScheduler()
+
+def get_risk_level(change, rsi, macd):
+    score = 0
+    if abs(change) > 2:
+        score += 2
+    elif abs(change) > 1:
+        score += 1
+    if rsi < 30 or rsi > 70:
+        score += 1
+    if abs(macd) > 0.5:
+        score += 1
+    if score >= 4:
+        return "🔴 High Risk"
+    elif score == 3:
+        return "🟠 Medium Risk"
+    else:
+        return "🟢 Low Risk"
+
+def generate_smart_signal(symbol: str) -> str:
+    try:
+        data = yf.download(symbol, period="7d", interval="1h")
+        data.dropna(inplace=True)
+        rsi = ta.momentum.RSIIndicator(data['Close']).rsi()
+        macd = ta.trend.MACD(data['Close']).macd_diff()
+        price_now = data['Close'].iloc[-1]
+        price_prev = data['Close'].iloc[-5]
+        change = ((price_now - price_prev) / price_prev) * 100
+        rsi_now = rsi.iloc[-1]
+        macd_now = macd.iloc[-1]
+
+        if rsi_now < 35 and macd_now > 0 and change > 0.5:
+            decision, reason = "📈 BUY", "Upward momentum & RSI low"
+        elif rsi_now > 70 and macd_now < 0 and change < -0.5:
+            decision, reason = "📉 SELL", "Bearish divergence & RSI high"
+        else:
+            decision, reason = "🤔 WAIT", "No strong momentum or trend signals"
+
+        risk = get_risk_level(change, rsi_now, macd_now)
+
+        return (
+            f"📊 Signal for {symbol}\\n\\n"
+            f"{decision}\\n"
+            f"Price: ${price_now:.2f}\\n"
+            f"Change: {change:.2f}% (5h)\\n"
+            f"RSI: {rsi_now:.2f}\\n"
+            f"MACD: {macd_now:.2f}\\n"
+            f"Risk Level: {risk}\\n\\n"
+            f"🧠 Reason: {reason}"
+        )
+    except Exception as e:
+        return f"❌ Error generating signal for {symbol}: {e}"
+
+def send_hourly_alert():
+    global CHAT_ID
+    if not CHAT_ID:
+        return
+    for symbol in ['SPY','QQQ','EURUSD=X','XAUUSD=X','BTC-USD','ETH-USD']:
+        msg = generate_smart_signal(symbol)
+        updater.bot.send_message(chat_id=CHAT_ID, text=msg)
+
+def signal(update: Update, context: CallbackContext):
+    if context.args:
+        msg = generate_smart_signal(context.args[0])
+        update.message.reply_text(msg)
+    else:
+        update.message.reply_text("Usage: /signal BTC-USD or /signal SPY")
+
+def start(update: Update, context: CallbackContext):
+    global CHAT_ID
+    CHAT_ID = update.effective_chat.id
+    update.message.reply_text("✅ Bot activated — you'll receive hourly trading signals.")
+
+updater = Updater(TOKEN, use_context=True)
+dp = updater.dispatcher
+dp.add_handler(CommandHandler("start", start))
+dp.add_handler(CommandHandler("signal", signal))
+
+scheduler.add_job(send_hourly_alert, 'interval', hours=1)
+scheduler.start()
+
+updater.start_polling()
+updater.idle()
